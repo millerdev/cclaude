@@ -123,7 +123,7 @@ CONFIG_KEYS = {"code_dirs", "selinux", "run"}
 CCLAUDE_DIR = Path(__file__).resolve().parent
 CONTAINER_HOME = PurePosixPath("/home/claude")
 CONTAINERFILE = CCLAUDE_DIR / "Containerfile"
-BASE_IMAGE = "cclaude:latest"
+BASE_IMAGE = "localhost/cclaude:latest"
 USER_IMAGE = "cclaude-user:latest"
 USER_CONTAINERFILE = CONFIG_FILE.parent / "Containerfile"
 SHARED_LABEL_TYPE = "container_file_t"
@@ -163,7 +163,7 @@ def main(argv):
     for name in PASSTHROUGH_ENV:
         env_args += ["-e", name]
     options = ["--rm", "-it", "--init", *env_args, *mount_args]
-    image_builds = builds(USER_CONTAINERFILE)
+    image_builds = builds(USER_CONTAINERFILE, config.runtime)
     image_args = [image_builds[-1].image, "-c", CLAUDE_COMMAND, "bash", *args.claude_args]
     if args.dry_run:
         missing = "" if CONFIG_FILE.exists() else " (not found)"
@@ -612,7 +612,7 @@ def expand_mount_options(options, relabel, dsts):
     return ",".join(f"{key}={value}" if value else key for key, value in opts.items())
 
 
-def builds(user_containerfile):
+def builds(user_containerfile, runtime):
     """Return the image builds: the base image, then the user's image if any"""
     year, week, _ = datetime.date.today().isocalendar()
     build_args = [
@@ -620,16 +620,16 @@ def builds(user_containerfile):
         "--build-arg", f"USER_ID={UID_N}",
         "--build-arg", f"GROUP_ID={GID_N}",
     ]
+    # docker has no "newer" policy; its --pull always checks the registry.
     image_builds = [Build(BASE_IMAGE, [
-        "--pull=newer",
+        "--pull=newer" if runtime == "podman" else "--pull",
         *build_args,
         "-f", str(CONTAINERFILE),
         "-t", BASE_IMAGE,
         str(CCLAUDE_DIR),
     ])]
     if user_containerfile.exists():
-        # The default pull policy: "newer" would look for the local base
-        # image in a registry.
+        # No --pull: it would look for the local base image in a registry.
         image_builds.append(Build(USER_IMAGE, [
             *build_args,
             "-f", str(user_containerfile),

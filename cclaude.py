@@ -4,8 +4,7 @@
 usage: cclaude [-h] [--dry-run] [--show-build] [-x CONTEXT_DIR [...]] [--] [CLAUDE_ARGS [...]]
 
   -h, --help    Show this help. Use `cclaude -- --help` for claude's help.
-  --dry-run     Print the `podman run` command instead of running it. The
-                image is not built.
+  --dry-run     Print the build and run commands instead of running them.
   --show-build  Show container build output even if the image is unchanged.
   -x, --context CONTEXT_DIR
                 Mount an additional dir read-only, placed in the container
@@ -35,6 +34,7 @@ environment variable. Unknown top-level keys are an error.
 
   code_dirs = ["~/code"]
   selinux = true
+  runtime = "podman"
 
   [run]
   "/**" = [
@@ -51,28 +51,35 @@ code_dirs lists the dirs you expect to work in. A current directory or
 CONTEXT_DIR that is not inside one of them asks before it is mounted. If
 code_dirs is not set, nothing asks.
 
-selinux (default true) relabels bind mounts with relabel=shared and labels
-~/.cclaude-home with chcon, so the container can read them on an SELinux
-host. This changes the SELinux labels of those dirs on the host. With
-selinux = false, no labels are changed and the container runs with
+selinux (default true) relabels bind mounts (relabel=shared with podman, :z
+with docker) and labels ~/.cclaude-home with chcon, so the container can read
+them on an SELinux host. This changes the SELinux labels of those dirs on the
+host. With selinux = false, no labels are changed and the container runs with
 --security-opt label=disable instead, which turns off SELinux separation for
-it. The container still runs rootless with all capabilities dropped and
+it. The container still runs with all capabilities dropped and
 no-new-privileges. On hosts without SELinux the setting has no effect.
+
+runtime is "podman" or "docker". If it is not set, podman is used if it is
+installed, otherwise docker. With podman the container runs rootless, as your
+UID. With docker the daemon usually runs as root, so a container escape would
+give root on the host.
 
 TOML requires top-level keys to come before the [run] table.
 
-[run] adds `podman run` args. Each key is an absolute glob pattern matched
-against the full path of the current directory, where "*" matches within one
-directory name and "**" matches any number of directories. The args of every
-matching key are added after cclaude's built-in args, so they can override
-settings such as --memory. --group-add keep-groups, as in the example, keeps
-your supplementary groups in the container for access to group-owned files.
-Args may be written "--option=value", "--option value" or "-o value". In
---mount args, type defaults to bind. A bind mount's src must be an existing
-path, relabel=shared is added if selinux is true and the mount sets no relabel
-option, and dst defaults to the place src would be mounted as a CONTEXT_DIR.
-It is an error if two mounts use the same dst, or if a bind mount's dst is
-inside another bind mount's dst but its src is not the matching host path.
+[run] adds args to the run command. Each key is an absolute glob pattern
+matched against the full path of the current directory, where "*" matches
+within one directory name and "**" matches any number of directories. The args
+of every matching key are added after cclaude's built-in args, so they can
+override settings such as --memory. Args are passed to the runtime as written,
+so they must use its syntax. --group-add keep-groups, as in the example, keeps
+your supplementary groups in the container for access to group-owned files; it
+is podman-only, and docker takes group IDs instead. Args may be written
+"--option=value", "--option value" or "-o value". In --mount args, type
+defaults to bind. A bind mount's src must be an existing path, relabel=shared
+is added with podman if selinux is true and the mount sets no relabel option,
+and dst defaults to the place src would be mounted as a CONTEXT_DIR. It is an
+error if two mounts use the same dst, or if a bind mount's dst is inside
+another bind mount's dst but its src is not the matching host path.
 
 CUSTOM IMAGE
 
@@ -89,7 +96,7 @@ to it; steps after an `ARG TOOLS_STAMP` line rerun weekly.
   USER ${USER_ID}:${GROUP_ID}
 
 The image is tagged cclaude-user. If you delete the Containerfile, remove the
-image with `podman rmi cclaude-user`.
+image with `podman rmi cclaude-user` (or `docker rmi cclaude-user`).
 """
 import datetime
 import fnmatch
@@ -304,7 +311,7 @@ def config_run_args(config, path):
     """Return [(pattern, args), ...] from the config's [run] table.
 
     Each pattern is an absolute work dir glob with ~ expanded; each arg is a
-    podman option string like "--mount=src=...,dst=..." or "-e NAME=value".
+    run option string like "--mount=src=...,dst=..." or "-e NAME=value".
     """
     table = config.get("run", {})
     if not isinstance(table, dict):
@@ -327,7 +334,7 @@ def config_run_args(config, path):
 
 
 def container_args(work_dir, context_dirs, config):
-    """Return the `podman run` mount arguments."""
+    """Return the run command's mount arguments."""
     context_dirs = [resolve_dir(ctx) for ctx in context_dirs]
     dsts = Destinations(reserved=home_top_names([work_dir, *context_dirs]))
     mount_args = []
@@ -427,7 +434,7 @@ class Destinations:
     def tmpfs_args(self):
         """Return a tmpfs for each top-level dir under ~ that holds mountpoints.
 
-        Without one, podman would create the mountpoints in ~/.cclaude-home.
+        Without one, the runtime would create the mountpoints in ~/.cclaude-home.
         Dotdirs are skipped because they hold the container's own files
         (e.g. ~/.local/bin/claude), as is a dir that is itself a mount.
         """
@@ -531,8 +538,8 @@ def context_dir_mount_args(context_dirs, code_dirs, selinux, runtime, dsts):
 
 
 def matching_run_args(work_dir, config, dsts):
-    """Return the config's podman args for patterns matching the work dir."""
-    podman_args = []
+    """Return the config's run args for patterns matching the work dir."""
+    runtime_args = []
     for pattern, args in config.run_args:
         if not path_matches(work_dir, pattern):
             continue
@@ -546,12 +553,12 @@ def matching_run_args(work_dir, config, dsts):
                 except ValueError as err:
                     sys.exit(f"cclaude: {config.path}: run.{pattern!r}: {err}")
             if not value:
-                podman_args.append(option)
+                runtime_args.append(option)
             elif option.startswith("--"):
-                podman_args.append(f"{option}={value}")
+                runtime_args.append(f"{option}={value}")
             else:
-                podman_args += [option, value]
-    return podman_args
+                runtime_args += [option, value]
+    return runtime_args
 
 
 def path_matches(path, pattern):
@@ -586,7 +593,7 @@ def split_option(arg):
     """Split "--option=value", "--option value" or "-o value" into (option, value).
 
     Short options are split only at a space, so "-oVALUE" and "-o=VALUE"
-    are left for podman to parse.
+    are left for the runtime to parse.
     """
     if not arg.startswith("--"):
         option, _, value = arg.partition(" ")

@@ -1,13 +1,14 @@
 # cclaude: Containerized Claude Code
 
-`cclaude` runs [Claude Code](https://claude.com/claude-code) in a rootless
-podman container. Only the current directory, plus any you name with `-x`,
+`cclaude` runs [Claude Code](https://claude.com/claude-code) in a podman or
+docker container. Only the current directory, plus any you name with `-x`,
 is visible to Claude, so you can let it work without approving each command
 while the rest of your home directory stays out of reach.
 
 ## Requirements
 
-- Linux with rootless [podman](https://podman.io/)
+- Linux with rootless [podman](https://podman.io/) (preferred) or
+  [docker](https://www.docker.com/)
 - Python 3.10 or later (with a config file, 3.10 also needs the `tomli` package)
 
 ## Install
@@ -28,7 +29,7 @@ apart from any `~/.claude` you use outside the container.
 cclaude                        # work on the current directory
 cclaude -x ../shared-lib       # also mount another dir, read-only
 cclaude --resume SESSION_ID    # args after cclaude's own go to claude
-cclaude --dry-run              # print the podman commands
+cclaude --dry-run              # print the build and run commands
 cclaude --help                 # all options and config details
 ```
 
@@ -48,8 +49,9 @@ Settings are read from `~/.config/cclaude/cclaude.toml` (or
 ```toml
 code_dirs = ["~/code"]  # ask before mounting a dir outside these
 selinux = true          # relabel mounts on SELinux hosts (see below)
+runtime = "podman"      # or "docker"; default: podman if installed
 
-[run]                   # extra `podman run` args, by work dir glob
+[run]                   # extra run args, by work dir glob
 "/**" = ["--memory 4g"]
 "~/code/project" = ["--mount src=~/code/shared-lib,ro", "-e PROJECT_FLAG=1"]
 ```
@@ -70,13 +72,19 @@ USER ${USER_ID}:${GROUP_ID}
 The base image is Debian with git, ripgrep, gh, Node.js, uv and Python. It is
 rebuilt weekly to pick up package updates.
 
+`[run]` args are passed to the runtime as written, so they must use its
+syntax. For example, `--group-add keep-groups` and `relabel=` mount options
+are podman-only.
+
 `cclaude --help` describes each setting in full.
 
 ## What the container can and cannot do
 
-The container runs rootless with your UID, a read-only root filesystem, all
+The container runs with your UID, a read-only root filesystem, all
 capabilities dropped, `no-new-privileges`, and limits of 2 CPUs, 2 GB of
-memory and 256 processes. Within that:
+memory and 256 processes. With podman it is rootless. With docker, the
+daemon usually runs as root, so a container escape would give root on the
+host. Within that:
 
 - Claude can read and write the current directory, except `.git`, which is
   mounted read-only. Commit on the host.

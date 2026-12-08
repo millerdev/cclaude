@@ -319,17 +319,21 @@ def container_args(work_dir, context_dirs, config):
     if should_mount_work_dir(work_dir, config.code_dirs):
         work_dir_dst = dsts.dst_for(work_dir)
         dsts.claim(work_dir_dst, work_dir)
-        mount_args += bind_mount(work_dir, work_dir_dst, "rw", config.selinux)
+        mount_args += bind_mount(work_dir, work_dir_dst, "rw", config.selinux, config.runtime)
         mount_args += ["--workdir", str(work_dir_dst)]
         if (work_dir / ".git").is_dir():
             # Make the work dir's .git read-only on top of the read-write mount.
             dsts.claim(work_dir_dst / ".git", work_dir / ".git")
-            mount_args += bind_mount(work_dir / ".git", work_dir_dst / ".git", "ro", config.selinux)
+            mount_args += bind_mount(
+                work_dir / ".git", work_dir_dst / ".git", "ro", config.selinux, config.runtime
+            )
     else:
         mount_args += ["--workdir", str(CONTAINER_HOME)]
-    mount_args += context_dir_mount_args(context_dirs, config.code_dirs, config.selinux, dsts)
+    mount_args += context_dir_mount_args(
+        context_dirs, config.code_dirs, config.selinux, config.runtime, dsts
+    )
     mount_args += matching_run_args(work_dir, config, dsts)
-    return base_mount_args(config.selinux) + dsts.tmpfs_args() + mount_args
+    return base_mount_args(config.selinux, config.runtime) + dsts.tmpfs_args() + mount_args
 
 
 def resolve_dir(path):
@@ -458,16 +462,26 @@ def confirm(warning, prompt):
     return reply.strip().lower() in ("y", "yes")
 
 
-def bind_mount(src, dst, mode, selinux):
-    """Return podman args to bind mount src at dst, relabeled if selinux is set"""
-    relabel = ",relabel=shared" if selinux else ""
-    return ["--mount", f"type=bind,src={src},dst={dst},{mode}{relabel}"]
+def bind_mount(src, dst, mode, relabel, runtime):
+    """Return args to bind mount src at dst with mode "rw" or "ro".
+
+    docker's --mount cannot relabel and rejects "rw", so docker gets -v,
+    which cannot take a path containing ":".
+    """
+    if runtime == "docker":
+        if ":" in f"{src}{dst}":
+            sys.exit(f"cclaude: docker cannot mount a path containing ':': {src}")
+        return ["-v", f"{src}:{dst}:{mode}{',z' if relabel else ''}"]
+    return ["--mount", f"type=bind,src={src},dst={dst},{mode}{',relabel=shared' if relabel else ''}"]
 
 
-def base_mount_args(selinux):
+def base_mount_args(selinux, runtime):
+    # keep-id maps the host user to the same UID in the container. Rootful
+    # docker needs no mapping: --user alone runs as the host UID.
+    userns_args = ["--userns=keep-id"] if runtime == "podman" else []
     label_args = [] if selinux else ["--security-opt", "label=disable"]
     return [
-        "--userns=keep-id",
+        *userns_args,
         "--user", f"{UID_N}:{GID_N}",
         "--read-only",
         "--cap-drop=ALL",
@@ -478,11 +492,12 @@ def base_mount_args(selinux):
         "--cpus", "2",
         "--tmpfs", "/tmp:rw,nosuid,nodev,noexec,size=1g",
         "--tmpfs", "/run:rw,nosuid,nodev,noexec,size=64m",
-        "--mount", f"type=bind,src={CCLAUDE_HOME},dst={CONTAINER_HOME},rw",
+        # Not relabeled: ensure_container_label labels it once instead.
+        *bind_mount(CCLAUDE_HOME, CONTAINER_HOME, "rw", False, runtime),
     ]
 
 
-def context_dir_mount_args(context_dirs, code_dirs, selinux, dsts):
+def context_dir_mount_args(context_dirs, code_dirs, selinux, runtime, dsts):
     """Mount extra context dirs read-only, alongside WORK_DIR."""
     mount_args = []
     for ctx in context_dirs:
@@ -496,7 +511,7 @@ def context_dir_mount_args(context_dirs, code_dirs, selinux, dsts):
             dsts.claim(dst, ctx)
         except ValueError as err:
             sys.exit(f"cclaude: -x {ctx}: {err}")
-        mount_args += bind_mount(ctx, dst, "ro", selinux)
+        mount_args += bind_mount(ctx, dst, "ro", selinux, runtime)
     return mount_args
 
 
@@ -510,7 +525,9 @@ def matching_run_args(work_dir, config, dsts):
             option, value = split_option(arg)
             if option == "--mount":
                 try:
-                    value = expand_mount_options(value, config.selinux, dsts)
+                    # docker's --mount has no relabel option.
+                    relabel = config.selinux and config.runtime == "podman"
+                    value = expand_mount_options(value, relabel, dsts)
                 except ValueError as err:
                     sys.exit(f"cclaude: {config.path}: run.{pattern!r}: {err}")
             if not value:
@@ -565,7 +582,7 @@ def split_option(arg):
     return arg[:min(seps)], arg[min(seps) + 1:].strip()
 
 
-def expand_mount_options(options, selinux, dsts):
+def expand_mount_options(options, relabel, dsts):
     """Fill in defaults for a config --mount value"""
     opts = dict(opt.partition("=")[::2] for opt in options.split(","))
     opts.setdefault("type", "bind")
@@ -581,7 +598,7 @@ def expand_mount_options(options, selinux, dsts):
             raise ValueError(f"src does not exist: {src}")
         src = src.resolve()
         opts[src_key] = str(src)
-        if selinux and not opts.keys() & {"relabel", "z", "Z"}:
+        if relabel and not opts.keys() & {"relabel", "z", "Z"}:
             opts["relabel"] = "shared"
         if not dst_key:
             dst_key, default_dst = "dst", True

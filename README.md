@@ -18,10 +18,18 @@ git clone https://github.com/millerdev/cclaude ~/src/cclaude
 ln -s ~/src/cclaude/cclaude.py ~/.local/bin/cclaude
 ```
 
+I recommend not running Claude Code directly on the host. Instead, uninstall it
+there and link `~/.local/bin/claude` to `cclaude.py`, so `claude` always runs in
+a container. That is the same path the native Claude Code installer uses, so
+installing Claude on the host again replaces the link. If you have existing
+`~/.claude*` files with settings that you want `cclaude.py` to use, you can move
+or copy them into `~/.cclaude-home/` to use them in the container.
+
 The first run builds the image, creates `~/.cclaude-home` (the container's
-home directory) and installs Claude Code into it. Log in from inside the
-container the first time. The credentials are kept in `~/.cclaude-home`,
-apart from any `~/.claude` you use outside the container.
+home directory) and installs Claude Code into it. If you have not seeded it
+with settings from a previous claude install, log in from inside the container
+the first time. The credentials are kept in `~/.cclaude-home`, apart from any
+`~/.claude` you use outside the container.
 
 ## Usage
 

@@ -92,18 +92,24 @@ The image is tagged cclaude-user. If you delete the Containerfile, remove the
 image with `podman rmi cclaude-user`.
 """
 import datetime
+import fnmatch
 import os
 import shlex
 import shutil
 import subprocess
 import sys
 
-if sys.version_info < (3, 13):
-    # Before the imports and code that need newer versions (tomllib: 3.11,
-    # Path.full_match: 3.13), so older versions get this message instead.
-    sys.exit("cclaude: Python 3.13 or later is required")
+if sys.version_info < (3, 10):
+    # Before the code that needs 3.10, so older versions get this message.
+    sys.exit("cclaude: Python 3.10 or later is required")
 
-import tomllib
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python 3.10
+    try:
+        import tomli as tomllib
+    except ModuleNotFoundError:
+        tomllib = None
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
@@ -243,6 +249,8 @@ def load_config(path):
 
     A missing file is an error if it was named by CCLAUDE_CONFIG.
     """
+    if tomllib is None and os.path.exists(path):
+        sys.exit(f"cclaude: reading {path} needs Python 3.11 or later, or the tomli package")
     try:
         with open(path, "rb") as f:
             return tomllib.load(f)
@@ -494,7 +502,7 @@ def matching_run_args(work_dir, config, dsts):
     """Return the config's podman args for patterns matching the work dir."""
     podman_args = []
     for pattern, args in config.run_args:
-        if not work_dir.full_match(pattern):
+        if not path_matches(work_dir, pattern):
             continue
         for arg in args:
             option, value = split_option(arg)
@@ -510,6 +518,34 @@ def matching_run_args(work_dir, config, dsts):
             else:
                 podman_args += [option, value]
     return podman_args
+
+
+def path_matches(path, pattern):
+    """Return True if all of path matches the glob pattern.
+
+    "*" matches within one path component and "**" matches any number of
+    components, like Path.full_match in Python 3.13.
+    """
+    return parts_match(path.parts, PurePosixPath(pattern).parts)
+
+
+def parts_match(parts, pattern_parts, after_root=False):
+    if not pattern_parts:
+        return not parts
+    head, *rest = pattern_parts
+    if head == "**":
+        # A trailing "**" needs at least one component, except after the
+        # root: "/a/**" does not match "/a", but "/**" matches "/".
+        start = 0 if rest or after_root else 1
+        return any(
+            parts_match(parts[i:], rest, after_root=after_root and i == 0)
+            for i in range(start, len(parts) + 1)
+        )
+    return (
+        bool(parts)
+        and fnmatch.fnmatchcase(parts[0], head)
+        and parts_match(parts[1:], rest, after_root=parts[0] == "/")
+    )
 
 
 def split_option(arg):

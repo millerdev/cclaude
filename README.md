@@ -8,7 +8,7 @@ while the rest of your home directory stays out of reach.
 ## Requirements
 
 - Linux with rootless [podman](https://podman.io/)
-- Python 3.13 or later
+- Python 3.10 or later (with a config file, 3.10 also needs the `tomli` package)
 
 ## Install
 

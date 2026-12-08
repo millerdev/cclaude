@@ -119,7 +119,8 @@ GID_N = os.getgid()
 CCLAUDE_HOME = HOME_DIR / ".cclaude-home"
 CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME") or HOME_DIR / ".config") / "cclaude"
 CONFIG_FILE = Path(os.environ.get("CCLAUDE_CONFIG") or CONFIG_DIR / "cclaude.toml").expanduser()
-CONFIG_KEYS = {"code_dirs", "selinux", "run"}
+CONFIG_KEYS = {"code_dirs", "selinux", "runtime", "run"}
+RUNTIMES = ["podman", "docker"]
 CCLAUDE_DIR = Path(__file__).resolve().parent
 CONTAINER_HOME = PurePosixPath("/home/claude")
 CONTAINERFILE = CCLAUDE_DIR / "Containerfile"
@@ -172,6 +173,7 @@ def main(argv):
             print(format_build(config.runtime, build.options))
         print(format_run(config.runtime, options, image_args))
         return
+    check_runtime(config.runtime)
     CCLAUDE_HOME.mkdir(exist_ok=True)
     if config.selinux:
         for directory in LABELED_DIRS:
@@ -232,7 +234,7 @@ def read_config(path):
         path,
         config_code_dirs(config, path),
         config_selinux(config, path),
-        "podman",
+        config_runtime(config, path),
         config_run_args(config, path),
     )
 
@@ -283,6 +285,19 @@ def config_selinux(config, path):
     if not isinstance(selinux, bool):
         sys.exit(f"cclaude: {path}: selinux must be true or false")
     return selinux
+
+
+def config_runtime(config, path):
+    """Return the configured runtime, or the first one installed.
+
+    Defaults to podman if neither is installed, so --dry-run works anywhere.
+    """
+    runtime = config.get("runtime")
+    if runtime is None:
+        return next((name for name in RUNTIMES if shutil.which(name)), RUNTIMES[0])
+    if runtime not in RUNTIMES:
+        sys.exit(f"cclaude: {path}: runtime must be one of: {', '.join(RUNTIMES)}")
+    return runtime
 
 
 def config_run_args(config, path):
@@ -674,6 +689,28 @@ def option_lines(args):
             lines.append(shlex.quote(arg))
             takes_value = arg.startswith("-")
     return lines
+
+
+def check_runtime(runtime):
+    """Exit if the runtime is not installed or is a docker cclaude cannot use"""
+    if not shutil.which(runtime):
+        sys.exit(f"cclaude: {runtime} not found")
+    if runtime == "docker" and docker_is_rootless():
+        sys.exit(
+            "cclaude: rootless docker is not supported: files the container writes "
+            "would be owned by a subordinate UID on the host. Use podman or rootful docker."
+        )
+
+
+def docker_is_rootless():
+    result = subprocess.run(
+        ["docker", "info", "--format", "{{json .SecurityOptions}}"],
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode:
+        sys.exit(f"cclaude: docker info failed:\n{result.stderr.rstrip()}")
+    return "rootless" in result.stdout
 
 
 def ensure_container_label(path):

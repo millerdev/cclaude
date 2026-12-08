@@ -169,16 +169,16 @@ def main(argv):
         missing = "" if CONFIG_FILE.exists() else " (not found)"
         print(f"# config: {CONFIG_FILE}{missing}")
         for build in image_builds:
-            print(format_podman_build(build.options))
-        print(format_podman_run(options, image_args))
+            print(format_build(config.runtime, build.options))
+        print(format_run(config.runtime, options, image_args))
         return
     CCLAUDE_HOME.mkdir(exist_ok=True)
     if config.selinux:
         for directory in LABELED_DIRS:
             ensure_container_label(directory)
-    build_images(image_builds, args.show_build)
+    build_images(image_builds, config.runtime, args.show_build)
     sys.stdout.flush()
-    os.execvp("podman", ["podman", "run", *options, *image_args])
+    os.execvp(config.runtime, [config.runtime, "run", *options, *image_args])
 
 
 def parse_args(argv):
@@ -232,6 +232,7 @@ def read_config(path):
         path,
         config_code_dirs(config, path),
         config_selinux(config, path),
+        "podman",
         config_run_args(config, path),
     )
 
@@ -241,6 +242,7 @@ class Config:
     path: Path
     code_dirs: list[Path]
     selinux: bool
+    runtime: str
     run_args: list[tuple[str, list[str]]]
 
 
@@ -626,16 +628,16 @@ class Build:
     options: list[str]
 
 
-def format_podman_build(options):
-    """Format a `podman build` command with one option per line"""
-    return " \\\n    ".join(["podman build", *option_lines(options)])
+def format_build(runtime, options):
+    """Format a build command with one option per line"""
+    return " \\\n    ".join([f"{runtime} build", *option_lines(options)])
 
 
-def format_podman_run(options, image_args):
-    """Format a `podman run` command with one option per line"""
+def format_run(runtime, options, image_args):
+    """Format a run command with one option per line"""
     image, *command = image_args
     lines = [
-        "podman run",
+        f"{runtime} run",
         *option_lines(options),
         shlex.quote(image),
         *("    " + line for line in option_lines(command)),
@@ -675,13 +677,13 @@ def selinux_enabled():
     return bool(shutil.which("selinuxenabled")) and subprocess.run(["selinuxenabled"]).returncode == 0
 
 
-def build_images(image_builds, show_build):
+def build_images(image_builds, runtime, show_build):
     """Build the images, showing output only if one changed (or if show_build is set).
 
     Output is shown on the terminal's alternate screen while building, then
     replayed on the main screen if an image changed or a build failed.
     """
-    befores = [image_id(build.image) for build in image_builds]
+    befores = [image_id(build.image, runtime) for build in image_builds]
     sys.stdout.flush()
     used_altscreen = (
         sys.stdout.isatty()
@@ -690,7 +692,7 @@ def build_images(image_builds, show_build):
     )
     log = bytearray()
     for build in image_builds:
-        status, output = run_build(build.options)
+        status, output = run_build(runtime, build.options)
         log += output
         if status:
             break
@@ -698,12 +700,12 @@ def build_images(image_builds, show_build):
         tput("rmcup")
 
     if status:
-        print("podman build failed:", file=sys.stderr, flush=True)
+        print(f"{runtime} build failed:", file=sys.stderr, flush=True)
         if used_altscreen:
             sys.stderr.buffer.write(log)
         sys.exit(1)
 
-    afters = [image_id(build.image) for build in image_builds]
+    afters = [image_id(build.image, runtime) for build in image_builds]
     if used_altscreen and befores != afters:
         sys.stdout.buffer.write(log)
         sys.stdout.flush()
@@ -711,12 +713,12 @@ def build_images(image_builds, show_build):
     # Remove the user image first: the old one is a child of the old base.
     for before, after in reversed(list(zip(befores, afters))):
         if before and before != after:
-            remove_old_image(before)
+            remove_old_image(before, runtime)
 
 
-def image_id(image):
+def image_id(image, runtime):
     result = subprocess.run(
-        ["podman", "image", "inspect", "--format", "{{.Id}}", image],
+        [runtime, "image", "inspect", "--format", "{{.Id}}", image],
         capture_output=True,
         text=True,
     )
@@ -731,10 +733,10 @@ def tput(capability):
         return False
 
 
-def run_build(options):
-    """Run `podman build`, echoing its output. Return its exit status and output."""
+def run_build(runtime, options):
+    """Run `RUNTIME build`, echoing its output. Return its exit status and output."""
     proc = subprocess.Popen(
-        ["podman", "build", *options],
+        [runtime, "build", *options],
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
     )
@@ -746,9 +748,9 @@ def run_build(options):
     return proc.wait(), bytes(log)
 
 
-def remove_old_image(image):
+def remove_old_image(image, runtime):
     result = subprocess.run(
-        ["podman", "rmi", image],
+        [runtime, "rmi", image],
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
@@ -758,7 +760,7 @@ def remove_old_image(image):
         print(
             red(f"WARNING: could not remove previous cclaude image {image[:12]}; it is now orphaned.") + "\n"
             f"  {rmi_err}\n"
-            f"  Remove it later with: podman rmi {image[:12]}  (or: podman image prune)",
+            f"  Remove it later with: {runtime} rmi {image[:12]}  (or: {runtime} image prune)",
             file=sys.stderr,
         )
 

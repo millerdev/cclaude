@@ -32,7 +32,7 @@ RUN curl -LsSf https://astral.sh/uv/install.sh \
 RUN curl -fsSL https://claude.ai/install.sh -o /usr/local/bin/install-claude \
  && chmod 755 /usr/local/bin/install-claude
 
-RUN groupadd -g "${GROUP_ID}" "${USER_NAME}" \
+RUN (getent group "${GROUP_ID}" || groupadd -g "${GROUP_ID}" "${USER_NAME}") \
  && useradd -m -u "${USER_ID}" -g "${GROUP_ID}" -s /bin/bash "${USER_NAME}"
 
 USER ${USER_ID}:${GROUP_ID}
